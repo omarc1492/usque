@@ -85,3 +85,35 @@ The 13-file inventory describes the pinned functional snapshot only. These later
 Repeated shuffled tests pass with Go 1.26.3 on Windows/amd64; build, vet and golangci-lint checks pass for the submitted scopes. An actual startup-error CLI run prints one error and exits 1 without a usage dump. Claude Opus 5.5 independently reviewed the public changes; its startup visibility, test isolation and cancellation findings were resolved or verified. Native TUN, H3 execution and ICMP generation were not validated by these fixtures. GitHub CI still needs maintainer approval; local checks do not establish that CI passed. Upstream review and merges remain maintainer decisions.
 
 This audit update changes this existing document only. It does not change the functional fork snapshot or deploy a new binary.
+
+## December 3 proxy connection recovery
+
+The HTTP proxy previously kept only the first IP from a DNS lookup. It now
+tries addresses within that family in order and starts the other family after
+the standard Go 300 ms fallback delay, or immediately if the first family
+fails. Both dial through the existing tunnel. DNS mode and timeout, literal
+IP handling and explicit tcp4/tcp6 selection are preserved. Cancellation stops
+losing attempts and closes a connection that completes after another won.
+There are at most two family workers, with no new flag, service or bypass list.
+
+TCP relaying also used to ignore copy and half-close errors. Four loopback
+regressions reproduced an indefinitely blocked opposite direction after read,
+write or half-close failure, or when half-close was unavailable. The relay now
+closes both connections on those failures. Successful half-close still drains
+the response before full closure, verified with real loopback TCP sockets.
+
+These changes affect api/l4proxy.go and cmd/httpproxy.go, with the dialing
+implementation in cmd/proxy_dial.go and regressions in api/relay_test.go and
+cmd/proxy_dial_test.go. The earlier snapshot inventory above remains historical;
+cmd/httpproxy.go now has these additions on top of the adopted #137 code.
+
+Windows tests and vet passed with Go 1.27.4, as did a Linux/amd64 cross-build.
+An isolated HTTP/2 proxy using a separate WARP test identity passed verified
+HTTPS checks for coordination keys, the DERP map and relay probes, including
+explicit IPv4 and IPv6 targets. These checks do not establish tailnet peer,
+RDP or unattended availability after deployment. No race test was run.
+
+This improves connection establishment and failed-stream cleanup inside Usque.
+It does not add native-to-proxy TLS/DERP retry to Tailscale, remove the outer
+HTTP/2 path's latency, or establish a fix for VMware guest stalls. The code
+requires a rebuilt Usque executable; it requires no patched Tailscale client.

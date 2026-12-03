@@ -388,19 +388,34 @@ type closeWriter interface {
 }
 
 // RelayTCP copies bytes in both directions and preserves TCP half-close.
+// A failed copy or unavailable half-close aborts both directions so a dead
+// connection cannot leave the other copy blocked indefinitely.
 func RelayTCP(a, b net.Conn) {
+	var closeOnce sync.Once
+	closeBoth := func() {
+		closeOnce.Do(func() {
+			_ = a.Close()
+			_ = b.Close()
+		})
+	}
+	defer closeBoth()
 	var wg sync.WaitGroup
 	wg.Add(2)
 	relay := func(dst, src net.Conn) {
 		defer wg.Done()
-		_, _ = io.Copy(dst, src)
+		if _, err := io.Copy(dst, src); err != nil {
+			closeBoth()
+			return
+		}
 		if cw, ok := dst.(closeWriter); ok {
-			_ = cw.CloseWrite()
+			if err := cw.CloseWrite(); err != nil {
+				closeBoth()
+			}
+		} else {
+			closeBoth()
 		}
 	}
 	go relay(a, b)
 	go relay(b, a)
 	wg.Wait()
-	_ = a.Close()
-	_ = b.Close()
 }

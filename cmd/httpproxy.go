@@ -300,7 +300,7 @@ func authenticate(r *http.Request, expectedAuth string) bool {
 	return r.Header.Get("Proxy-Authorization") == expectedAuth
 }
 
-func lookupProxyIP(ctx context.Context, resolver *net.Resolver, host string, timeout time.Duration) (net.IP, error) {
+func lookupProxyIPs(ctx context.Context, resolver *net.Resolver, host string, timeout time.Duration) ([]net.IP, error) {
 	lookupCtx := ctx
 	var cancel context.CancelFunc
 	if timeout > 0 {
@@ -314,32 +314,18 @@ func lookupProxyIP(ctx context.Context, resolver *net.Resolver, host string, tim
 	if len(ips) == 0 {
 		return nil, fmt.Errorf("no IP address for %s", host)
 	}
-	return ips[0], nil
+	return ips, nil
 }
 
 // handleHTTPSConnect establishes a tunnel to the destination using the provided resolver.
 func handleHTTPSConnect(w http.ResponseWriter, r *http.Request, tunNet *netstack.Net, resolver *net.Resolver, dnsTimeout time.Duration) {
 	ctx := r.Context()
 
-	host, port, err := net.SplitHostPort(r.Host)
-	if err != nil {
+	if _, _, err := net.SplitHostPort(r.Host); err != nil {
 		http.Error(w, "Invalid host", http.StatusBadRequest)
 		return
 	}
-
-	var destAddr string
-	if resolver != nil {
-		ip, err := lookupProxyIP(ctx, resolver, host, dnsTimeout)
-		if err != nil {
-			http.Error(w, "DNS resolution failed", http.StatusServiceUnavailable)
-			return
-		}
-		destAddr = net.JoinHostPort(ip.String(), port)
-	} else {
-		destAddr = r.Host
-	}
-
-	destConn, err := tunNet.DialContext(ctx, "tcp", destAddr)
+	destConn, err := dialProxyTarget(ctx, "tcp", r.Host, resolver, dnsTimeout, tunNet.DialContext)
 	if err != nil {
 		http.Error(w, "Unable to connect to destination", http.StatusServiceUnavailable)
 		return
@@ -372,23 +358,7 @@ func newTunnelHTTPClient(tunNet *netstack.Net, resolver *net.Resolver, dnsTimeou
 	return &http.Client{
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				host, port, err := net.SplitHostPort(addr)
-				if err != nil {
-					return nil, fmt.Errorf("invalid address: %w", err)
-				}
-
-				var dialAddr string
-				if resolver != nil {
-					ip, err := lookupProxyIP(ctx, resolver, host, dnsTimeout)
-					if err != nil {
-						return nil, fmt.Errorf("DNS resolution failed for %s: %w", host, err)
-					}
-					dialAddr = net.JoinHostPort(ip.String(), port)
-				} else {
-					dialAddr = addr
-				}
-
-				return tunNet.DialContext(ctx, network, dialAddr)
+				return dialProxyTarget(ctx, network, addr, resolver, dnsTimeout, tunNet.DialContext)
 			},
 		},
 	}
