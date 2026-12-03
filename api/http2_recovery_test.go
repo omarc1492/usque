@@ -105,7 +105,7 @@ func TestHTTP2HealthyIdleTunnel(t *testing.T) {
 			}
 			// Shorten only the test deadline. The reconnect regression above
 			// exercises the actual production default without overriding it.
-			client.Transport.(*http.Transport).HTTP2.PingTimeout = 100 * time.Millisecond
+			client.Transport.(*http2SetupTransport).HTTP2.PingTimeout = 100 * time.Millisecond
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://test.invalid/", nil)

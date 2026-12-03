@@ -277,7 +277,7 @@ func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI
 			},
 		}
 
-		return &http.Client{Transport: transport}, nil
+		return &http.Client{Transport: &http2SetupTransport{Transport: transport, setupTimeout: http2SetupTimeout}}, nil
 	}
 
 	originAuthority := authorityWithDefaultPort(parsedURI, "443")
@@ -319,7 +319,7 @@ func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI
 		},
 	}
 
-	return &http.Client{Transport: transport}, nil
+	return &http.Client{Transport: &http2SetupTransport{Transport: transport, setupTimeout: http2SetupTimeout}}, nil
 }
 
 // authorityWithDefaultPort normalizes URL authority by adding a default port when missing.

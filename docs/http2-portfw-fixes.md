@@ -20,7 +20,7 @@ Use Go 1.27.4. The go.mod directive retains the upstream language compatibility 
 go mod verify
 go build -trimpath ./...
 go vet ./...
-go test -timeout 45s ./...
+go test -timeout 90s ./...
 ```
 
 Regression tests generate temporary dummy TLS keys and use local HTTP/2 servers or an in-process virtual network; they do not need a WARP registration or live Cloudflare access. Tests cover pin/ALPN rejection, socket cleanup, idle reconnects, failed-dial packet retention, synchronous reply draining, stalled-send cancellation, listener rollback/cancellation and origin header stripping. The original upstream code fails the socket-cleanup and idle-wakeup regressions. Later connection-recovery regressions are described below.
@@ -142,3 +142,28 @@ connections are also checked with health checks enabled and disabled. Windows
 tests and vet, Windows and Linux/amd64 builds, and isolated verified HTTPS checks
 passed. These checks do not establish recovery from a suspended or frozen VM,
 and reconnection does not preserve every existing application connection.
+
+## HTTP/2 connection setup deadlines (2026-12-03)
+
+A peer that accepted TCP but withheld its TLS handshake left tunnel startup
+waiting indefinitely. Idle HTTP/2 pings cannot protect this phase. Setup now
+has a 30-second budget per CONNECT request, covering TCP, an environment proxy,
+TLS, HTTP/2 settings and response headers. This uses the same budget as Go's
+default HTTP dialer and adds no command-line option or dependency.
+
+The timer stops at response headers. Healthy tunnel traffic has no setup
+deadline. Closing its response body releases the child request context.
+Failures also close the one-use transport's idle connections and cancel
+abandoned dials: Go otherwise detaches dialing from request cancellation for
+connection pooling. Earlier caller cancellation/deadlines and TLS pin/ALPN
+errors are preserved. Existing tunnel maintenance handles retries.
+
+The pre-fix TLS-stall regression failed after 34 seconds. The fixed test uses
+the actual 30-second budget, verifies socket release and reconnection, then
+forwards a fresh packet with one device reader. Additional local tests cover
+withheld HTTP/2 settings, missing CONNECT headers despite an otherwise healthy
+HTTP/2 connection, an unresponsive environment proxy, caller cancellation and
+earlier deadlines, and traffic after the setup budget has elapsed. Pin and
+HTTP/1 rejection tests still pass. Windows tests/vet and Windows/Linux builds
+passed. The test-suite budget is 90 seconds because the end-to-end setup and
+idle-health regressions exercise their real 30- and 15-second deadlines.
