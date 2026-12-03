@@ -38,6 +38,10 @@ func receive[T any](t *testing.T, ch <-chan T) T {
 }
 
 func localH2(t *testing.T, handler http.Handler, useHTTP2 bool) (*httptest.Server, *tls.Config, *net.TCPAddr, <-chan struct{}) {
+	return localH2Listener(t, handler, useHTTP2, nil)
+}
+
+func localH2Listener(t *testing.T, handler http.Handler, useHTTP2 bool, wrap func(net.Listener) net.Listener) (*httptest.Server, *tls.Config, *net.TCPAddr, <-chan struct{}) {
 	t.Helper()
 	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"} {
 		t.Setenv(name, "")
@@ -54,6 +58,9 @@ func localH2(t *testing.T, handler http.Handler, useHTTP2 bool) (*httptest.Serve
 	}
 	closed := make(chan struct{}, 20)
 	s := httptest.NewUnstartedServer(handler)
+	if wrap != nil {
+		s.Listener = wrap(s.Listener)
+	}
 	s.EnableHTTP2 = useHTTP2
 	if useHTTP2 {
 		if err := http2.ConfigureServer(s.Config, &http2.Server{MaxUploadBufferPerStream: 65535, MaxUploadBufferPerConnection: 65535}); err != nil {

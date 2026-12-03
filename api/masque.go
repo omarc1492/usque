@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	connectip "github.com/Diniboy1123/connect-ip-go"
 	"github.com/quic-go/quic-go"
@@ -94,7 +95,7 @@ func PrepareTlsConfig(privKey *ecdsa.PrivateKey, peerPubKey *ecdsa.PublicKey, ce
 // Parameters:
 //   - ctx: context.Context - The connection context.
 //   - tlsConfig: *tls.Config - The TLS configuration for secure communication.
-//   - quicConfig: *quic.Config - The QUIC configuration settings (ignored in HTTP/2 mode).
+//   - quicConfig: *quic.Config - QUIC settings; KeepAlivePeriod also controls HTTP/2 idle health checks. Nil or zero disables HTTP/2 health checks.
 //   - connectUri: string - The URI template for the Connect-IP request.
 //   - endpoint: net.Addr - The remote endpoint (*net.UDPAddr for HTTP/3, *net.TCPAddr for HTTP/2).
 //   - useHTTP2: bool - When true, connect over TCP+TLS/HTTP2 instead of QUIC/HTTP3.
@@ -122,7 +123,11 @@ func ConnectTunnel(ctx context.Context, tlsConfig *tls.Config, quicConfig *quic.
 		// TODO: support PQC
 		h2Headers.Set("pq-enabled", "false")
 
-		h2Client, err := newHTTP2Client(tlsConfig, h2Endpoint, connectUri)
+		var keepalivePeriod time.Duration
+		if quicConfig != nil && quicConfig.KeepAlivePeriod > 0 {
+			keepalivePeriod = quicConfig.KeepAlivePeriod
+		}
+		h2Client, err := newHTTP2Client(tlsConfig, h2Endpoint, connectUri, keepalivePeriod)
 		if err != nil {
 			return nil, nil, nil, nil, fmt.Errorf("failed to create HTTP/2 client: %w", err)
 		}
@@ -221,7 +226,7 @@ func isRetryableHTTP3ConnectFailure(err error) bool {
 
 // newHTTP2Client builds an HTTP client for CONNECT-IP over HTTP/2.
 // It honors proxy environment variables and pins dialing to the selected endpoint.
-func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI string) (*http.Client, error) {
+func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI string, keepalivePeriod time.Duration) (*http.Client, error) {
 	if endpoint == nil {
 		return nil, errors.New("missing HTTP/2 endpoint")
 	}
@@ -253,6 +258,9 @@ func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI
 			ForceAttemptHTTP2: true,
 			DisableKeepAlives: true,
 			TLSClientConfig:   tlsConfig,
+			// Missing ping acknowledgements close the tunnel after Go's
+			// default 15-second deadline, waking MaintainTunnel's retry loop.
+			HTTP2: &http.HTTP2Config{SendPingTimeout: keepalivePeriod},
 			DialTLSContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 				dialer := &net.Dialer{}
 				conn, err := dialer.DialContext(ctx, network, endpoint.String())
@@ -281,6 +289,7 @@ func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI
 		DisableKeepAlives:  true,
 		DisableCompression: true,
 		TLSClientConfig:    tlsConfig,
+		HTTP2:              &http.HTTP2Config{SendPingTimeout: keepalivePeriod},
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if addr == originAuthority {
 				addr = endpoint.String()

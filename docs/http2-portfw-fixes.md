@@ -23,7 +23,7 @@ go vet ./...
 go test -timeout 45s ./...
 ```
 
-There are 16 focused regression tests: the fork's 13 tests plus PR #137's three authentication/header tests. They generate temporary dummy TLS keys and use local HTTP/2 servers or an in-process virtual network; they do not need a WARP registration or live Cloudflare access. Tests cover pin/ALPN rejection, socket cleanup, idle reconnects, failed-dial packet retention, synchronous reply draining, stalled-send cancellation, listener rollback/cancellation and origin header stripping. The original upstream code fails the socket-cleanup and idle-wakeup regressions.
+Regression tests generate temporary dummy TLS keys and use local HTTP/2 servers or an in-process virtual network; they do not need a WARP registration or live Cloudflare access. Tests cover pin/ALPN rejection, socket cleanup, idle reconnects, failed-dial packet retention, synchronous reply draining, stalled-send cancellation, listener rollback/cancellation and origin header stripping. The original upstream code fails the socket-cleanup and idle-wakeup regressions. Later connection-recovery regressions are described below.
 
 The pre-adoption Windows build passed these checks, source/binary govulncheck scans, and live fixed-destination TLS/HTTP2 forwarding checks on 2026-11-16. These observations do not establish long-term stability, full native-device/proxy coverage, or absence of vulnerabilities. The inherited CI workflow targets Linux; consult the fork's Actions results for actual run status. Its compiler selection is not a claim about the security-reviewed local artifact. Release metadata points to this fork. No fork release workflow has been run and no fork release assets have been published.
 
@@ -117,3 +117,28 @@ This improves connection establishment and failed-stream cleanup inside Usque.
 It does not add native-to-proxy TLS/DERP retry to Tailscale, remove the outer
 HTTP/2 path's latency, or establish a fix for VMware guest stalls. The code
 requires a rebuilt Usque executable; it requires no patched Tailscale client.
+
+## HTTP/2 stalled-tunnel recovery (2026-12-03)
+
+The existing `--keepalive-period` now also enables HTTP/2 idle health checks.
+Previously it only affected QUIC. After the configured period without received
+frames (30 seconds by default), Go's HTTP/2 transport sends a PING. A missing
+acknowledgement closes the connection after Go's default 15-second ping timeout,
+allowing the existing tunnel-maintenance loop to reconnect. Healthy idle peers
+stay connected. A zero period disables these HTTP/2 health checks.
+
+Both outer transport paths, direct and through an environment proxy, use the
+same health-check setting. Endpoint pinning, required h2 ALPN, tunnel routing
+and application TLS verification are unchanged. There is no new flag, service
+or dependency. The exported ConnectTunnel API reads only KeepAlivePeriod from
+the supplied QUIC configuration in HTTP/2 mode; a nil configuration disables
+HTTP/2 health checks, matching its previous behavior.
+
+A local fault-injection regression keeps TCP open while silently discarding
+server writes. The old implementation fails because it sends no health check.
+The fixed implementation reconnects after the production ping deadline, releases
+the old socket and forwards a new packet with one device reader. Healthy idle
+connections are also checked with health checks enabled and disabled. Windows
+tests and vet, Windows and Linux/amd64 builds, and isolated verified HTTPS checks
+passed. These checks do not establish recovery from a suspended or frozen VM,
+and reconnection does not preserve every existing application connection.
